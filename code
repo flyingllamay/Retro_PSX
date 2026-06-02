@@ -1145,37 +1145,25 @@ object PremiumState {
 
     private const val PREFS_NAME = "premium_prefs"
     private const val KEY_IS_PREMIUM = "is_premium"
-    private const val KEY_DEBUG_BYPASS = "debug_bypass"
 
     private val _isPremium = MutableStateFlow(false)
     val isPremium = _isPremium.asStateFlow()
-
-    private val _debugBypass = MutableStateFlow(false)
-    val debugBypass = _debugBypass.asStateFlow()
 
     private var hasLocalPremium = false
 
     fun initialize(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        hasLocalPremium = prefs.getBoolean(KEY_IS_PREMIUM, false)
-        val savedBypass = prefs.getBoolean(KEY_DEBUG_BYPASS, false)
-        
-        _debugBypass.value = savedBypass
-        _isPremium.value = hasLocalPremium || savedBypass
+        // Reset and clear any legacy premium state and debug bypass for test clean run
+        prefs.edit().clear().apply()
+        hasLocalPremium = false
+        _isPremium.value = false
     }
 
     fun setPremium(context: Context, enabled: Boolean) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putBoolean(KEY_IS_PREMIUM, enabled).apply()
         hasLocalPremium = enabled
-        _isPremium.value = hasLocalPremium || _debugBypass.value
-    }
-
-    fun setDebugBypass(context: Context, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_DEBUG_BYPASS, enabled).apply()
-        _debugBypass.value = enabled
-        _isPremium.value = hasLocalPremium || enabled
+        _isPremium.value = hasLocalPremium
     }
 }
 
@@ -3617,7 +3605,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     val isPremium by PremiumState.isPremium.collectAsState()
-    val debugBypass by PremiumState.debugBypass.collectAsState()
     var isBiosImported by remember { mutableStateOf(BiosManager.isOfficialBiosImported(context)) }
     var isPgxpEnabled by remember { mutableStateOf(false) }
     var volume by remember { mutableStateOf(100f) }
@@ -3653,84 +3640,22 @@ fun SettingsScreen(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            val isDebug = remember { (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 }
-            if (PremiumState.IS_IAP_ENABLED || isDebug) {
+            if (PremiumState.IS_IAP_ENABLED) {
                 // --- Premium Status Card ---
                 Card(
                     colors = CardDefaults.cardColors(containerColor = CardBackground),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 1.5.dp,
-                        color = if (isPremium) PSTriangleGreen.copy(alpha = 0.5f) else Color.Transparent,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Premium Ad-Free Upgrade 👑",
-                                color = PSWhite,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = if (isPremium) "Status: Active (No Ads) ✅" else "Status: Standard (With Ads) ❌",
-                                color = if (isPremium) PSTriangleGreen else PSGrey,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        
-                        if (!isPremium) {
-                            Button(
-                                onClick = {
-                                    val activity = context as? android.app.Activity
-                                    if (activity != null) {
-                                        billingManager.launchBillingFlow(activity)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Text("GO PREMIUM", color = PSWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    if (!isPremium) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Restore Purchase",
-                            color = PSBlueLight,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable {
-                                try {
-                                    billingManager.restorePurchases()
-                                    Toast.makeText(context, "Restoring purchases...", Toast.LENGTH_SHORT).show()
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isPremium) PSTriangleGreen.copy(alpha = 0.5f) else Color.Transparent,
+                            shape = RoundedCornerShape(12.dp)
                         )
-                    }
-
-                    // Developer Bypass Switch (Visible only in Debug builds for instant testing)
-                    if (isDebug) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Divider(color = CardBackground.copy(alpha = 0.5f))
-                        Spacer(modifier = Modifier.height(8.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3738,31 +3663,56 @@ fun SettingsScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = "Debug Mode: Bypass Ads ⚙️",
+                                    text = "Premium Ad-Free Upgrade 👑",
                                     color = PSWhite,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
                                 )
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Simulates a purchased premium status locally.",
-                                    color = PSGrey,
-                                    fontSize = 10.sp
+                                    text = if (isPremium) "Status: Active (No Ads) ✅" else "Status: Standard (With Ads) ❌",
+                                    color = if (isPremium) PSTriangleGreen else PSGrey,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            Switch(
-                                checked = debugBypass,
-                                onCheckedChange = { enabled ->
-                                    PremiumState.setDebugBypass(context, enabled)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = PSBlueLight,
-                                    checkedTrackColor = PSBlue
-                                )
+                            
+                            if (!isPremium) {
+                                Button(
+                                    onClick = {
+                                        val activity = context as? android.app.Activity
+                                        if (activity != null) {
+                                            billingManager.launchBillingFlow(activity)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("GO PREMIUM", color = PSWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (!isPremium) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "Restore Purchase",
+                                color = PSBlueLight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    try {
+                                        billingManager.restorePurchases()
+                                        Toast.makeText(context, "Restoring purchases...", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             )
                         }
                     }
                 }
-            }
             }
 
             // --- Sezione BIOS ---
@@ -4090,4 +4040,3 @@ val Typography = Typography(
     <files-path name="internal_files" path="." />
     <cache-path name="cache_files" path="." />
 </paths>
-
