@@ -1,1 +1,4099 @@
+=========================================================================
+                  RETROPSX COMPLETE SOURCE CODE ARCHIVE                  
+=========================================================================
+
+
+
+=================== FILE: app/src/main/AndroidManifest.xml ===================
+
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Permissions -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
+    <application
+        android:name=".GameApplication"
+        android:allowBackup="true"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.RetroPSX"
+        android:hardwareAccelerated="true"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|navigation"
+            android:theme="@style/Theme.RetroPSX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.ingame.EmulatorActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|navigation"
+            android:theme="@style/Theme.RetroPSX" />
+
+        <!-- AdMob App ID reale -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-1801837203896511~7217401229" />
+
+        <!-- WorkManager Foreground Service (required for Android 14+ / targetSdk 35) -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <!-- File Provider for internal files -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.retropsx.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+</manifest>
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/GameApplication.kt ===================
+
+package com.retropsx
+
+import android.app.Application
+import com.retropsx.monetization.AdMobHelper
+
+class GameApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        
+        // Inizializza AdMob all'avvio dell'applicazione
+        AdMobHelper.initialize(this)
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/MainActivity.kt ===================
+
+package com.retropsx
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.retropsx.data.saf.SafPermissionManager
+import com.retropsx.ui.home.HomeScreen
+import com.retropsx.ui.home.HomeViewModel
+
+import com.retropsx.ui.onboarding.OnboardingScreen
+import com.retropsx.ui.settings.SettingsScreen
+import com.retropsx.ui.credits.CreditsScreen
+import com.retropsx.ui.theme.RetroPSXTheme
+import com.retropsx.monetization.PremiumState
+import com.retropsx.monetization.BillingManager
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var billingManager: BillingManager
+
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            // Permesso concesso, le notifiche del worker verranno mostrate
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        
+        // Initialize Premium IAP State and Billing
+        PremiumState.initialize(this)
+        billingManager = BillingManager(this)
+        
+        // Richiedi il permesso per le notifiche su Android 13+ (necessario per il Foreground Service)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        
+        setContent {
+            RetroPSXTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = androidx.compose.ui.graphics.Color.Black
+                ) {
+                    val navController = rememberNavController()
+                    val context = LocalContext.current
+                    
+                    // Verifica se esiste già un permesso SAF valido memorizzato
+                    val initialStartDestination = remember {
+                        val uri = SafPermissionManager.getPersistedUri(context)
+                        if (uri != null && SafPermissionManager.isPermissionValid(context, uri)) {
+                            "home"
+                        } else {
+                            "onboarding"
+                        }
+                    }
+
+                    NavHost(
+                        navController = navController,
+                        startDestination = initialStartDestination
+                    ) {
+                        composable("onboarding") {
+                            OnboardingScreen(
+                                onFolderSelected = { uri ->
+                                    SafPermissionManager.persistUriPermission(context, uri)
+                                    navController.navigate("home") {
+                                        popUpTo("onboarding") { inclusive = true }
+                                    }
+                                }
+                            )
+                        }
+                        
+                        composable("home") {
+                            val homeViewModel: HomeViewModel = viewModel()
+                            
+                            // Avvia la scansione delle ROM solo se la lista giochi è vuota e abbiamo il percorso
+                            LaunchedEffect(Unit) {
+                                val persistedUri = SafPermissionManager.getPersistedUri(context)
+                                if (persistedUri != null && !SafPermissionManager.isPermissionValid(context, persistedUri)) {
+                                    navController.navigate("onboarding") {
+                                        popUpTo("home") { inclusive = true }
+                                    }
+                                } else {
+                                    homeViewModel.startRomScan()
+                                }
+                            }
+
+                            HomeScreen(
+                                viewModel = homeViewModel,
+                                billingManager = billingManager,
+                                onGameSelected = { game ->
+                                    // Salviamo il gioco attivo e navighiamo allo schermo in-game
+                                    ActiveGameHolder.activeGame = game
+                                    navController.navigate("ingame")
+                                },
+                                onNavigateToSettings = {
+                                    navController.navigate("settings")
+                                }
+                            )
+                        }
+
+                        composable("ingame") {
+                            val game = ActiveGameHolder.activeGame
+                            if (game != null) {
+                                LaunchedEffect(Unit) {
+                                    val intent = android.content.Intent(context, com.retropsx.ui.ingame.EmulatorActivity::class.java)
+                                    context.startActivity(intent)
+                                    // Navigate back home immediately in Compose, so when the activity finishes, we return to Home.
+                                    navController.navigate("home") {
+                                        popUpTo("ingame") { inclusive = true }
+                                    }
+                                }
+                            } else {
+                                navController.popBackStack()
+                            }
+                        }
+
+                        composable("settings") {
+                            SettingsScreen(
+                                billingManager = billingManager,
+                                onBack = { navController.popBackStack() },
+                                onNavigateToCredits = { navController.navigate("credits") }
+                            )
+                        }
+
+                        composable("credits") {
+                            CreditsScreen(
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Helper Singleton per passare temporaneamente i dati del gioco all'Activity in-game
+object ActiveGameHolder {
+    var activeGame: com.retropsx.data.db.GameEntity? = null
+    var shouldLoadAutosave: Boolean = false
+}
+
+// Provvediamo ad importare LocalContext di Compose per una risoluzione pulita
+@Composable
+fun getLocalContextHelper(): android.content.Context {
+    return LocalContext.current
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/bios/BiosManager.kt ===================
+
+package com.retropsx.data.bios
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+
+object BiosManager {
+    private const val BIOS_SUBDIR = "bios/psx"
+    private const val BIOS_FILENAME = "scph1001.bin"
+
+    fun getBiosFile(context: Context): File {
+                val dir = File(context.filesDir, BIOS_SUBDIR)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return File(dir, BIOS_FILENAME)
+    }
+
+    fun isOfficialBiosImported(context: Context): Boolean {
+        val file = getBiosFile(context)
+        // SCPH-1001 BIOS è di circa 512KB (524288 byte)
+        return file.exists() && file.length() > 100000
+    }
+
+    fun importBios(context: Context, uri: Uri): Boolean {
+        return try {
+            val destFile = getBiosFile(context)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            isOfficialBiosImported(context)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        }
+    }
+
+    fun deleteBios(context: Context): Boolean {
+        val file = getBiosFile(context)
+        return if (file.exists()) {
+            file.delete()
+        } else {
+            true
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/db/GameDao.kt ===================
+
+package com.retropsx.data.db
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface GameDao {
+    @Query("SELECT * FROM games ORDER BY title ASC")
+    fun getAllGames(): Flow<List<GameEntity>>
+
+    @Query("SELECT * FROM games WHERE isFavorite = 1 ORDER BY title ASC")
+    fun getFavoriteGames(): Flow<List<GameEntity>>
+
+    @Query("SELECT * FROM games ORDER BY lastPlayed DESC LIMIT 5")
+    fun getRecentlyPlayedGames(): Flow<List<GameEntity>>
+
+    @Query("SELECT * FROM games WHERE id = :id")
+    suspend fun getGameById(id: Long): GameEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGames(games: List<GameEntity>)
+
+    @Update
+    suspend fun updateGame(game: GameEntity)
+
+    @Query("UPDATE games SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun updateFavorite(id: Long, isFavorite: Boolean)
+
+    @Query("UPDATE games SET lastPlayed = :timestamp WHERE id = :id")
+    suspend fun updateLastPlayed(id: Long, timestamp: Long)
+
+    @Query("DELETE FROM games")
+    suspend fun deleteAllGames()
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/db/GameDatabase.kt ===================
+
+package com.retropsx.data.db
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+
+@Database(entities = [GameEntity::class], version = 1, exportSchema = false)
+abstract class GameDatabase : RoomDatabase() {
+    abstract fun gameDao(): GameDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: GameDatabase? = null
+
+        fun getDatabase(context: Context): GameDatabase {
+            return INSTANCE ?: synchronized(this) {
+                val instance = Room.databaseBuilder(
+                    context.applicationContext,
+                    GameDatabase::class.java,
+                    "retro_psx_database"
+                ).fallbackToDestructiveMigration().build()
+                INSTANCE = instance
+                instance
+            }
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/db/GameEntity.kt ===================
+
+package com.retropsx.data.db
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "games")
+data class GameEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val uriString: String,
+    val region: String, // "PAL", "NTSC-U", "NTSC-J", "UNKNOWN"
+    val isMultiDisc: Boolean,
+    val discCount: Int,
+    val coverUrl: String?,
+    val lastPlayed: Long = 0,
+    val isFavorite: Boolean = false
+)
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/saf/RomScanWorker.kt ===================
+
+package com.retropsx.data.saf
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.documentfile.provider.DocumentFile
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import com.retropsx.data.db.GameDatabase
+import com.retropsx.data.db.GameEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.regex.Pattern
+
+class RomScanWorker(
+    context: Context,
+    params: WorkerParameters
+) : CoroutineWorker(context, params) {
+
+    private val database = GameDatabase.getDatabase(context)
+    private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val channelId = "rom_scan_channel"
+    private val notificationId = 101
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val folderUriStr = inputData.getString("folder_uri") ?: return@withContext Result.failure()
+        val folderUri = Uri.parse(folderUriStr)
+
+        setForeground(createForegroundInfo(0, "Avvio scansione ROM..."))
+
+        try {
+            val rootDoc = DocumentFile.fromTreeUri(applicationContext, folderUri)
+            if (rootDoc == null || !rootDoc.exists()) {
+                return@withContext Result.failure()
+            }
+
+            val gameFiles = mutableListOf<DocumentFile>()
+            scanDirectory(rootDoc, gameFiles)
+
+            if (gameFiles.isEmpty()) {
+                setForeground(createForegroundInfo(100, "Nessun gioco trovato."))
+                return@withContext Result.success()
+            }
+
+            // Mappiamo i giochi rilevati per raggruppare i multi-disco
+            val romEntries = processGameFiles(gameFiles)
+            
+            // Inseriamo nel database
+            database.gameDao().deleteAllGames()
+            database.gameDao().insertGames(romEntries)
+
+            setForeground(createForegroundInfo(100, "Scansione completata: ${romEntries.size} giochi trovati."))
+            Result.success()
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Result.failure()
+        }
+    }
+
+    private fun scanDirectory(dir: DocumentFile, results: MutableList<DocumentFile>) {
+        val files = dir.listFiles()
+        for (file in files) {
+            if (file.isDirectory) {
+                scanDirectory(file, results)
+            } else {
+                val name = file.name?.lowercase() ?: continue
+                if (name.endsWith(".bin") || name.endsWith(".cue") || name.endsWith(".img") || 
+                    name.endsWith(".iso") || name.endsWith(".pbp") || name.endsWith(".chd")) {
+                    results.add(file)
+                }
+            }
+        }
+    }
+
+    private fun processGameFiles(files: List<DocumentFile>): List<GameEntity> {
+        val processedGames = mutableMapOf<String, MutableList<DocumentFile>>()
+        
+        // Espressione regolare per catturare i tag del disco (es. "Disc 1", "CD 2", "D1")
+        val discPattern = Pattern.compile(
+            "(?i)\\b(?:disc|cd|d|disco)\\b\\s*([0-9]+)", 
+            Pattern.CASE_INSENSITIVE
+        )
+
+        for (file in files) {
+            val originalName = file.name ?: continue
+            
+            // Rimuoviamo l'estensione per analizzare il nome base
+            val baseNameWithDisc = originalName.substringBeforeLast(".")
+            
+            // Troviamo se è presente un indicatore di disco
+            val matcher = discPattern.matcher(baseNameWithDisc)
+            val baseName = if (matcher.find()) {
+                // Rimuoviamo il tag del disco dal nome principale
+                val matchedGroup = matcher.group(0)
+                baseNameWithDisc.replace(matchedGroup, "").trim { it <= ' ' }
+                    .replace(Regex("\\s*\\(\\s*\\)\\s*"), "")
+                    .replace(Regex("\\s*\\[\\s*\\]\\s*"), "")
+            } else {
+                baseNameWithDisc
+            }.trim()
+
+            // Filtriamo per eliminare i file .cue doppi in favore di .bin se hanno lo stesso nome, 
+            // ma li teniamo in considerazione per altre estensioni
+            if (processedGames.containsKey(baseName)) {
+                processedGames[baseName]?.add(file)
+            } else {
+                processedGames[baseName] = mutableListOf(file)
+            }
+        }
+
+        val entries = mutableListOf<GameEntity>()
+        
+        for ((baseName, fileList) in processedGames) {
+            // Seleziona il disco principale o ordina per nome
+            fileList.sortBy { it.name }
+            
+            // Rilevamento della regione del gioco
+            val region = detectRegion(baseName)
+            
+            // Selezioniamo solo file non-duplicati (es. se abbiamo sia .bin che .cue per lo stesso disco, teniamo solo il .bin o .chd)
+            val cleanFileList = fileList.filter { file ->
+                val name = file.name?.lowercase() ?: ""
+                // Se c'è un .bin e un .cue con lo stesso nome nello zip o nella cartella, scarta il .cue
+                if (name.endsWith(".cue")) {
+                    val binName = name.replace(".cue", ".bin")
+                    fileList.none { it.name?.lowercase() == binName }
+                } else {
+                    true
+                }
+            }
+
+            if (cleanFileList.isEmpty()) continue
+
+            val isMultiDisc = cleanFileList.size > 1
+            val discCount = cleanFileList.size
+            val uris = cleanFileList.map { it.uri.toString() }.joinToString(";")
+
+            // Nome ripulito per la visualizzazione dell'utente
+            val cleanTitle = baseName
+                .replace(Regex("\\(.*\\)"), "") // Rimuove tag tra parentesi tonde
+                .replace(Regex("\\[.*\\]"), "") // Rimuove tag tra parentesi quadre
+                .replace("_", " ")
+                .trim()
+
+            entries.add(
+                GameEntity(
+                    title = cleanTitle.ifEmpty { baseName },
+                    uriString = uris,
+                    region = region,
+                    isMultiDisc = isMultiDisc,
+                    discCount = discCount,
+                    coverUrl = null // Verrà recuperato dallo scraper successivamente
+                )
+            )
+        }
+
+        return entries
+    }
+
+    private fun detectRegion(name: String): String {
+        val upper = name.uppercase()
+        return when {
+            upper.contains("(USA)") || upper.contains("(U)") || upper.contains("NTSC-U") -> "NTSC-U"
+            upper.contains("(EUROPE)") || upper.contains("(EUR)") || upper.contains("(E)") || upper.contains("PAL") -> "PAL"
+            upper.contains("(JAPAN)") || upper.contains("(JAP)") || upper.contains("(J)") || upper.contains("NTSC-J") -> "NTSC-J"
+            else -> "UNKNOWN"
+        }
+    }
+
+    private fun createForegroundInfo(progress: Int, text: String): ForegroundInfo {
+        createNotificationChannel()
+
+        val notification = NotificationCompat.Builder(applicationContext, channelId)
+            .setContentTitle("RetroPSX ROM Scanner")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setOngoing(true)
+            .setProgress(100, progress, false)
+            .setOnlyAlertOnce(true)
+            .build()
+
+        // Android 14+ (API 34+) requires a foregroundServiceType in ForegroundInfo
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(notificationId, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Scanner ROMs",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/data/saf/SafPermissionManager.kt ===================
+
+package com.retropsx.data.saf
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+
+object SafPermissionManager {
+    private const val PREFS_NAME = "retro_psx_prefs"
+    private const val KEY_ROM_URI = "rom_folder_uri"
+
+    fun persistUriPermission(context: Context, uri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putString(KEY_ROM_URI, uri.toString()).apply()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun getPersistedUri(context: Context): Uri? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val uriString = prefs.getString(KEY_ROM_URI, null) ?: return null
+        return Uri.parse(uriString)
+    }
+
+    fun isPermissionValid(context: Context, uri: Uri): Boolean {
+        return context.contentResolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission
+        }
+    }
+
+    fun clearPersistedUri(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_ROM_URI).apply()
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/emulation/CoreLoader.kt ===================
+
+package com.retropsx.emulation
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+
+data class PreparedGame(
+    val gamePath: String,
+    val virtualFiles: List<com.swordfish.libretrodroid.VirtualFile>
+)
+
+object CoreLoader {
+    private const val MULTIDISC_SUBDIR = "multidisc"
+    
+    // Persistent list of ParcelFileDescriptors to prevent garbage collection
+    private val openFileDescriptors = mutableListOf<ParcelFileDescriptor>()
+    private var activeM3uFile: File? = null
+
+    // Get native path for PCSX-ReARMed core
+    fun getCorePath(context: Context): String {
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        Log.d("CoreLoader", "Native library directory: $nativeDir")
+
+        val nativeDirFile = File(nativeDir)
+        if (nativeDirFile.exists()) {
+            Log.d("CoreLoader", "Files in native dir: ${nativeDirFile.listFiles()?.joinToString()}")
+        }
+
+        val possibleNames = listOf("libpcsx_rearmed_libretro.so", "pcsx_rearmed_libretro.so")
+        for (name in possibleNames) {
+            val file = File(nativeDir, name)
+            if (file.exists()) {
+                Log.d("CoreLoader", "Trovato core in: ${file.absolutePath}")
+                return file.absolutePath
+            }
+        }
+
+        val finalPath = File(nativeDir, "libpcsx_rearmed_libretro.so").absolutePath
+        Log.e("CoreLoader", "Core non trovato! Verrà usato: $finalPath")
+        return finalPath
+    }
+
+    private fun getFileName(context: Context, uri: Uri): String {
+        var name = "game.bin"
+        try {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIndex != -1 && cursor.moveToFirst()) {
+                    name = cursor.getString(nameIndex)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        return name
+    }
+
+    /**
+     * Prepares the game for loading.
+     * Returns a PreparedGame object containing the virtual path and VirtualFiles.
+     */
+    fun prepareGameLoad(context: Context, gameTitle: String, uriStrings: List<String>): PreparedGame {
+        clearResources()
+
+        if (uriStrings.isEmpty()) {
+            throw IllegalArgumentException("No URI supplied for game.")
+        }
+
+        val virtualFileDir = File(context.filesDir, "virtual_game")
+        if (!virtualFileDir.exists()) {
+            virtualFileDir.mkdirs()
+        } else {
+            // Clean up old cached virtual files to free space
+            virtualFileDir.listFiles()?.forEach { it.delete() }
+        }
+
+        if (uriStrings.size == 1) {
+            val uri = Uri.parse(uriStrings[0])
+            val originalName = getFileName(context, uri)
+            val destFile = File(virtualFileDir, originalName)
+            
+            // Copy SAF content stream directly to physical file
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IOException("Failed to open InputStream for the ROM.")
+
+            // Open ParcelFileDescriptor for GLRetroViewData compatibility
+            val pfd = ParcelFileDescriptor.open(destFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            openFileDescriptors.add(pfd)
+            
+            val vFile = com.swordfish.libretrodroid.VirtualFile(destFile.absolutePath, pfd)
+            return PreparedGame(destFile.absolutePath, listOf(vFile))
+        } else {
+            // Multi-disc: create virtual .m3u file in context.filesDir/multidisc/
+            val multiDiscDir = File(context.filesDir, MULTIDISC_SUBDIR)
+            if (!multiDiscDir.exists()) {
+                multiDiscDir.mkdirs()
+            } else {
+                multiDiscDir.listFiles()?.forEach { it.delete() }
+            }
+
+            val safeTitle = gameTitle.replace(Regex("[^a-zA-Z0-9]"), "_")
+            val m3uFile = File(multiDiscDir, "$safeTitle.m3u")
+            
+            val virtualFilesList = mutableListOf<com.swordfish.libretrodroid.VirtualFile>()
+            val m3uLines = mutableListOf<String>()
+            
+            for (uriStr in uriStrings) {
+                val uri = Uri.parse(uriStr)
+                val originalName = getFileName(context, uri)
+                val destFile = File(virtualFileDir, originalName)
+                
+                // Copy SAF content stream to physical file in virtual_game directory
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: throw IOException("Failed to open InputStream for disc.")
+
+                val pfd = ParcelFileDescriptor.open(destFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                openFileDescriptors.add(pfd)
+                
+                val vFile = com.swordfish.libretrodroid.VirtualFile(destFile.absolutePath, pfd)
+                virtualFilesList.add(vFile)
+                
+                // Use absolute path in the .m3u file so the core finds the physical copied files
+                m3uLines.add(destFile.absolutePath)
+            }
+
+            // Write paths to the .m3u file
+            FileOutputStream(m3uFile).use { fos ->
+                fos.bufferedWriter().use { writer ->
+                    for (line in m3uLines) {
+                        writer.write(line)
+                        writer.newLine()
+                    }
+                }
+            }
+
+            activeM3uFile = m3uFile
+            return PreparedGame(m3uFile.absolutePath, virtualFilesList)
+        }
+    }
+
+    /**
+     * Clears and deletes temporary files and closes all open file descriptors.
+     */
+    fun clearResources() {
+        for (pfd in openFileDescriptors) {
+            try {
+                pfd.close()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+        openFileDescriptors.clear()
+
+        activeM3uFile?.let { file ->
+            if (file.exists()) {
+                file.delete()
+            }
+        }
+        activeM3uFile = null
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/emulation/SaveStateManager.kt ===================
+
+package com.retropsx.emulation
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.File
+import java.io.FileOutputStream
+
+object SaveStateManager {
+    private const val SAVES_SUBDIR = "saves"
+
+    fun getSaveDirectory(context: Context, gameTitle: String): File {
+                val safeTitle = gameTitle.replace(Regex("[^a-zA-Z0-9]"), "_")
+        val dir = File(context.filesDir, "$SAVES_SUBDIR/$safeTitle")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir
+    }
+
+    fun getStateFile(context: Context, gameTitle: String, slot: Int): File {
+        val dir = getSaveDirectory(context, gameTitle)
+        return File(dir, "slot_$slot.state")
+    }
+
+    fun getScreenshotFile(context: Context, gameTitle: String, slot: Int): File {
+        val dir = getSaveDirectory(context, gameTitle)
+        return File(dir, "slot_$slot.png")
+    }
+
+    fun hasSaveState(context: Context, gameTitle: String, slot: Int): Boolean {
+        val stateFile = getStateFile(context, gameTitle, slot)
+        return stateFile.exists() && stateFile.length() > 0
+    }
+
+    fun deleteSaveState(context: Context, gameTitle: String, slot: Int): Boolean {
+        val stateFile = getStateFile(context, gameTitle, slot)
+        val screenshotFile = getScreenshotFile(context, gameTitle, slot)
+        
+        var deleted = true
+        if (stateFile.exists()) {
+            deleted = deleted && stateFile.delete()
+        }
+        if (screenshotFile.exists()) {
+            deleted = deleted && screenshotFile.delete()
+        }
+        return deleted
+    }
+
+    fun saveScreenshot(context: Context, gameTitle: String, slot: Int, bitmap: Bitmap) {
+        val file = getScreenshotFile(context, gameTitle, slot)
+        try {
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 85, out)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun loadScreenshot(context: Context, gameTitle: String, slot: Int): Bitmap? {
+        val file = getScreenshotFile(context, gameTitle, slot)
+        return if (file.exists()) {
+            try {
+                BitmapFactory.decodeFile(file.absolutePath)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
+        } else {
+            null
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/monetization/AdMobHelper.kt ===================
+
+package com.retropsx.monetization
+
+import android.content.Context
+import android.util.Log
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.FullScreenContentCallback
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+
+object AdMobHelper {
+    private var isInitialized = false
+    private var interstitialAd: InterstitialAd? = null
+    private var isAdLoading = false
+
+    fun initialize(context: Context) {
+        if (isInitialized) return
+        try {
+            MobileAds.initialize(context) {}
+            isInitialized = true
+            if (!PremiumState.isPremium.value) {
+                loadInterstitial(context)
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    fun loadInterstitial(context: Context) {
+        if (PremiumState.isPremium.value) return
+        if (isAdLoading || interstitialAd != null) return
+        isAdLoading = true
+        // AdMob Interstitial reale
+        val adUnitId = "ca-app-pub-1801837203896511/6618635429"
+        val adRequest = AdRequest.Builder().build()
+
+        InterstitialAd.load(
+            context.applicationContext,
+            adUnitId,
+            adRequest,
+            object : InterstitialAdLoadCallback() {
+                override fun onAdLoaded(ad: InterstitialAd) {
+                    interstitialAd = ad
+                    isAdLoading = false
+                    Log.d("AdMobHelper", "Interstitial ad loaded successfully.")
+                }
+
+                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                    interstitialAd = null
+                    isAdLoading = false
+                    Log.w("AdMobHelper", "Failed to load interstitial ad: ${loadAdError.message}")
+                }
+            }
+        )
+    }
+
+    fun showInterstitial(activity: android.app.Activity, onAdClosed: () -> Unit) {
+        if (PremiumState.isPremium.value) {
+            onAdClosed()
+            return
+        }
+        activity.runOnUiThread {
+            val ad = interstitialAd
+            if (ad != null) {
+                ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                    override fun onAdDismissedFullScreenContent() {
+                        Log.d("AdMobHelper", "Interstitial ad was dismissed.")
+                        interstitialAd = null
+                        // Load next ad immediately
+                        loadInterstitial(activity)
+                        onAdClosed()
+                    }
+
+                    override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
+                        Log.w("AdMobHelper", "Interstitial ad failed to show: ${adError.message}")
+                        interstitialAd = null
+                        loadInterstitial(activity)
+                        onAdClosed()
+                    }
+
+                    override fun onAdShowedFullScreenContent() {
+                        Log.d("AdMobHelper", "Interstitial ad showed fullscreen content.")
+                    }
+                }
+                ad.show(activity)
+            } else {
+                Log.w("AdMobHelper", "Ad not loaded yet. Pre-loading for next request.")
+                loadInterstitial(activity)
+                onAdClosed()
+            }
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/monetization/BillingManager.kt ===================
+
+package com.retropsx.monetization
+
+import android.app.Activity
+import android.content.Context
+import com.android.billingclient.api.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class BillingManager(private val context: Context) {
+
+    private var billingClient: BillingClient? = null
+    
+    private val _isEnhancePackPurchased = MutableStateFlow(false)
+    val isEnhancePackPurchased = _isEnhancePackPurchased.asStateFlow()
+
+    init {
+        setupBillingClient()
+    }
+
+    private fun setupBillingClient() {
+        billingClient = BillingClient.newBuilder(context)
+            .setListener { billingResult, purchases ->
+                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
+                    for (purchase in purchases) {
+                        handlePurchase(purchase)
+                    }
+                }
+            }
+            .enablePendingPurchases()
+            .build()
+
+        connectToPlayBilling()
+    }
+
+    private fun connectToPlayBilling() {
+        billingClient?.startConnection(object : BillingClientStateListener {
+            override fun onBillingSetupFinished(billingResult: BillingResult) {
+                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                    queryPurchases()
+                }
+            }
+
+            override fun onBillingServiceDisconnected() {
+                // Riconnessione opzionale in produzione
+            }
+        })
+    }
+
+    fun restorePurchases() {
+        if (billingClient?.isReady == true) {
+            queryPurchases()
+        } else {
+            connectToPlayBilling()
+        }
+    }
+
+    private fun queryPurchases() {
+        billingClient?.queryPurchasesAsync(
+            QueryPurchasesParams.newBuilder()
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        ) { billingResult, purchases ->
+            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                val purchased = purchases.any { purchase ->
+                    purchase.products.contains("enhance_pack") && 
+                    purchase.purchaseState == Purchase.PurchaseState.PURCHASED
+                }
+                _isEnhancePackPurchased.value = purchased
+                PremiumState.setPremium(context, purchased)
+            }
+        }
+    }
+
+    fun launchBillingFlow(activity: Activity) {
+        val productList = listOf(
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId("enhance_pack")
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        )
+
+        val params = QueryProductDetailsParams.newBuilder()
+            .setProductList(productList)
+            .build()
+
+        billingClient?.queryProductDetailsAsync(params) { billingResult, productDetailsList ->
+            if (billingResult.responseCode == BillingClient.BillingResponseCode.OK && productDetailsList.isNotEmpty()) {
+                val productDetails = productDetailsList[0]
+                val flowParams = BillingFlowParams.newBuilder()
+                    .setProductDetailsParamsList(
+                        listOf(
+                            BillingFlowParams.ProductDetailsParams.newBuilder()
+                                .setProductDetails(productDetails)
+                                .build()
+                        )
+                    )
+                    .build()
+                
+                billingClient?.launchBillingFlow(activity, flowParams)
+            }
+        }
+    }
+
+    private fun handlePurchase(purchase: Purchase) {
+        if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+            // Conferma l'acquisto se non confermato
+            if (!purchase.isAcknowledged) {
+                val acknowledgePurchaseParams = AcknowledgePurchaseParams.newBuilder()
+                    .setPurchaseToken(purchase.purchaseToken)
+                    .build()
+                
+                billingClient?.acknowledgePurchase(acknowledgePurchaseParams) { billingResult ->
+                    if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                        _isEnhancePackPurchased.value = true
+                        PremiumState.setPremium(context, true)
+                    }
+                }
+            } else {
+                _isEnhancePackPurchased.value = true
+                PremiumState.setPremium(context, true)
+            }
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/monetization/PremiumState.kt ===================
+
+package com.retropsx.monetization
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+object PremiumState {
+    const val IS_IAP_ENABLED = false
+
+    private const val PREFS_NAME = "premium_prefs"
+    private const val KEY_IS_PREMIUM = "is_premium"
+    private const val KEY_DEBUG_BYPASS = "debug_bypass"
+
+    private val _isPremium = MutableStateFlow(false)
+    val isPremium = _isPremium.asStateFlow()
+
+    private val _debugBypass = MutableStateFlow(false)
+    val debugBypass = _debugBypass.asStateFlow()
+
+    private var hasLocalPremium = false
+
+    fun initialize(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        hasLocalPremium = prefs.getBoolean(KEY_IS_PREMIUM, false)
+        val savedBypass = prefs.getBoolean(KEY_DEBUG_BYPASS, false)
+        
+        _debugBypass.value = savedBypass
+        _isPremium.value = hasLocalPremium || savedBypass
+    }
+
+    fun setPremium(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_IS_PREMIUM, enabled).apply()
+        hasLocalPremium = enabled
+        _isPremium.value = hasLocalPremium || _debugBypass.value
+    }
+
+    fun setDebugBypass(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_DEBUG_BYPASS, enabled).apply()
+        _debugBypass.value = enabled
+        _isPremium.value = hasLocalPremium || enabled
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/credits/CreditsScreen.kt ===================
+
+package com.retropsx.ui.credits
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retropsx.ui.theme.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CreditsScreen(
+    onBack: () -> Unit
+) {
+    val scrollState = rememberScrollState()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Licenses and Credits", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = PSWhite)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
+            )
+        },
+        containerColor = DarkBackground
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(20.dp)
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "GNU GPL v3 License Compliance",
+                color = PSWhite,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp
+            )
+
+            Text(
+                text = "RetroPSX is free software released under the GNU General Public License v3 (GPL v3). In compliance with the license, the complete source code of the application is publicly accessible and open to contributions.",
+                color = PSGrey,
+                fontSize = 12.sp,
+                lineHeight = 18.sp
+            )
+
+            Divider(color = CardBackground, thickness = 1.dp)
+
+            // RetroPSX App Source Code
+            CreditItem(
+                name = "RetroPSX (This App)",
+                license = "GNU GPL v3",
+                description = "Complete source code of this Android frontend application.",
+                url = "https://github.com/flyingllamay/Retro_PSX.git"
+            )
+
+            // Core PCSX-ReARMed
+            CreditItem(
+                name = "PCSX-ReARMed Core",
+                license = "GNU GPL v2",
+                description = "High-performance native PlayStation 1 emulator core, optimized for ARM architectures.",
+                url = "https://github.com/libretro/pcsx_rearmed"
+            )
+
+            // LibretroDroid
+            CreditItem(
+                name = "LibretroDroid Frontend Bridge",
+                license = "GNU GPL v3",
+                description = "The native JNI SDK acting as a bridge between the Android environment and native Libretro C++ emulator cores.",
+                url = "https://github.com/Swordfish90/LibretroDroid"
+            )
+
+            // Google Oboe
+            CreditItem(
+                name = "Google Oboe Audio Engine",
+                license = "Apache License 2.0",
+                description = "Ultra low-latency C++ audio engine supplied by Google for AAudio/OpenSL ES.",
+                url = "https://github.com/google/oboe"
+            )
+
+            // Coil
+            CreditItem(
+                name = "Coil Compose",
+                license = "Apache License 2.0",
+                description = "Jetpack Compose library used for asynchronous image loading and cache management.",
+                url = "https://github.com/coil-kt/coil"
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+fun CreditItem(
+    name: String,
+    license: String,
+    description: String,
+    url: String
+) {
+    val uriHandler = LocalUriHandler.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = name,
+                    color = PSWhite,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+                
+                Box(
+                    modifier = Modifier
+                        .background(PSBlue, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = license,
+                        color = PSWhite,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Text(
+                text = description,
+                color = PSGrey,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+
+            Text(
+                text = url,
+                color = PSBlueLight,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable {
+                    try {
+                        uriHandler.openUri(url)
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            )
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/home/HomeScreen.kt ===================
+
+package com.retropsx.ui.home
+
+import androidx.compose.animation.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.retropsx.data.db.GameEntity
+import com.retropsx.ui.theme.*
+import com.retropsx.emulation.SaveStateManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+
+import androidx.compose.material.icons.filled.Settings
+import com.retropsx.monetization.PremiumState
+import com.retropsx.monetization.BillingManager
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    viewModel: HomeViewModel,
+    billingManager: BillingManager,
+    onGameSelected: (GameEntity) -> Unit,
+    onNavigateToSettings: () -> Unit
+) {
+    val context = LocalContext.current
+    val isPremium by PremiumState.isPremium.collectAsState()
+    val games by viewModel.gamesFlow.collectAsState()
+    val searchQuery by viewModel.searchQuery.collectAsState()
+    val onlyFavorites by viewModel.onlyFavorites.collectAsState()
+    val isScanning by viewModel.isScanning.collectAsState()
+
+    var gamePendingLaunch by remember { mutableStateOf<GameEntity?>(null) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "RetroPSX",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp
+                    )
+                },
+                actions = {
+                    if (PremiumState.IS_IAP_ENABLED && !isPremium) {
+                        TextButton(
+                            onClick = {
+                                val activity = context as? android.app.Activity
+                                if (activity != null) {
+                                    billingManager.launchBillingFlow(activity)
+                                }
+                            }
+                        ) {
+                            Text("GO PREMIUM 👑", color = PSTriangleGreen, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                    IconButton(onClick = { viewModel.startRomScan() }) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reload ROMs",
+                            tint = PSWhite
+                        )
+                    }
+                    IconButton(onClick = onNavigateToSettings) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Settings",
+                            tint = PSWhite
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
+            )
+        },
+        containerColor = DarkBackground
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(horizontal = 16.dp)
+        ) {
+            // Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { viewModel.searchQuery.value = it },
+                placeholder = { Text("Search your PS1 games...", color = PSGrey) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = PSGrey) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = PSBlueLight,
+                    unfocusedBorderColor = CardBackground,
+                    focusedContainerColor = CardBackground,
+                    unfocusedContainerColor = CardBackground,
+                    focusedTextColor = PSWhite,
+                    unfocusedTextColor = PSWhite
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Selection Tab Bar (All | Favorites)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row {
+                    TabButton(
+                        text = "All Games",
+                        selected = !onlyFavorites,
+                        onClick = { viewModel.onlyFavorites.value = false }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TabButton(
+                        text = "Favorites",
+                        selected = onlyFavorites,
+                        onClick = { viewModel.onlyFavorites.value = true }
+                    )
+                }
+
+                if (isScanning) {
+                    CircularProgressIndicator(
+                        color = PSBlueLight,
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = if (onlyFavorites) "Your Favorites" else "Game Library",
+                color = PSWhite,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            if (games.isEmpty()) {
+                // Empty State
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "🎮",
+                            fontSize = 64.sp
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = if (onlyFavorites) "No favorite games saved." else "No games loaded.",
+                            color = PSGrey,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = if (onlyFavorites) "Add your favorite games to see them here." else "Copy your PS1 games to the selected folder and perform a scan.",
+                            color = PSGrey.copy(alpha = 0.7f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        )
+                    }
+                }
+            } else {
+                // Elenco Verticale dei Giochi
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    items(games) { game ->
+                        GameListCard(
+                            game = game,
+                            onClick = {
+                                viewModel.updateLastPlayed(game.id)
+                                val hasQuicksave = SaveStateManager.hasSaveState(context, game.title, 5)
+                                if (hasQuicksave) {
+                                    gamePendingLaunch = game
+                                } else {
+                                    com.retropsx.ActiveGameHolder.shouldLoadAutosave = false
+                                    onGameSelected(game)
+                                }
+                            },
+                            onFavoriteToggle = {
+                                viewModel.toggleFavorite(game.id, !game.isFavorite)
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (!isPremium) {
+                // AdMob Banner reale
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    factory = { ctx ->
+                        AdView(ctx).apply {
+                            adUnitId = "ca-app-pub-1801837203896511/1493997330"
+                            setAdSize(AdSize.BANNER)
+                            loadAd(AdRequest.Builder().build())
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    // Dialog premium per scegliere se continuare dal Quicksave o avviare una nuova partita
+    if (gamePendingLaunch != null) {
+        val game = gamePendingLaunch!!
+        AlertDialog(
+            onDismissRequest = { gamePendingLaunch = null },
+            title = {
+                Text(
+                    text = "Resume Session",
+                    fontWeight = FontWeight.Bold,
+                    color = PSWhite
+                )
+            },
+            text = {
+                Text(
+                    text = "A quicksave was found for ${game.title}. Do you want to continue where you left off or start a new game?",
+                    color = PSGrey
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        gamePendingLaunch = null
+                        com.retropsx.ActiveGameHolder.shouldLoadAutosave = true
+                        onGameSelected(game)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PSBlue)
+                ) {
+                    Text("Load Quicksave", color = PSWhite, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            gamePendingLaunch = null
+                            com.retropsx.ActiveGameHolder.shouldLoadAutosave = false
+                            onGameSelected(game)
+                        }
+                    ) {
+                        Text("Go to Game", color = PSCircleRed, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = { gamePendingLaunch = null }
+                    ) {
+                        Text("Cancel", color = PSWhite)
+                    }
+                }
+            },
+            containerColor = DarkBackground,
+            shape = RoundedCornerShape(12.dp)
+        )
+    }
+}
+
+@Composable
+fun TabButton(text: String, selected: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (selected) PSBlue else CardBackground
+        ),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        modifier = Modifier.height(36.dp)
+    ) {
+        Text(
+            text = text,
+            color = PSWhite,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp
+        )
+    }
+}
+
+@Composable
+fun GameListCard(
+    game: GameEntity,
+    onClick: () -> Unit,
+    onFavoriteToggle: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = CardBackground),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // PlayStation Disc Miniature
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            ) {
+                PlayStationDisc(modifier = Modifier.fillMaxSize())
+            }
+
+            Spacer(modifier = Modifier.width(16.dp))
+
+            // Game Details
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            ) {
+                Text(
+                    text = game.title,
+                    color = PSWhite,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                
+                Spacer(modifier = Modifier.height(6.dp))
+                
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RegionBadge(region = game.region)
+                    
+                    if (game.isMultiDisc) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${game.discCount} Discs",
+                                color = PSGrey,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Favorite Button
+            IconButton(
+                onClick = onFavoriteToggle,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    imageVector = if (game.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (game.isFavorite) PSCircleRed else PSGrey,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun RegionBadge(region: String) {
+    val badgeColor = when (region) {
+        "PAL" -> RegionPAL
+        "NTSC-U" -> RegionNTSCU
+        "NTSC-J" -> RegionNTSCJ
+        else -> Color.Gray
+    }
+
+    Box(
+        modifier = Modifier
+            .padding(4.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(badgeColor)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = region,
+            color = PSWhite,
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+fun PlayStationDisc(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color(0xFF2E2E3E), Color(0xFF161622))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        // Holographic disc canvas
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize(0.7f)) {
+            // Outer holographic sweep ring
+            drawCircle(
+                brush = androidx.compose.ui.graphics.Brush.sweepGradient(
+                    colors = listOf(
+                        Color(0xFF003087), Color(0xFFE50914),
+                        Color(0xFF39B54A), Color(0xFFFFCC00),
+                        Color(0xFF003087)
+                    ),
+                    center = center
+                ),
+                radius = size.minDimension / 2f
+            )
+            // Inner vinyl grooves black disc
+            drawCircle(
+                color = Color(0xFF111111),
+                radius = size.minDimension / 2.3f
+            )
+            // Spin-grooves effect
+            drawCircle(
+                color = Color(0xFF222222),
+                radius = size.minDimension / 3.2f,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+            )
+            // Center spindle hole
+            drawCircle(
+                color = Color(0xFF2E2E3E),
+                radius = size.minDimension / 8f
+            )
+            drawCircle(
+                color = Color.Black,
+                radius = size.minDimension / 12f
+            )
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/home/HomeViewModel.kt ===================
+
+package com.retropsx.ui.home
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.retropsx.data.db.GameDatabase
+import com.retropsx.data.db.GameEntity
+import com.retropsx.data.saf.RomScanWorker
+import com.retropsx.data.saf.SafPermissionManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+
+class HomeViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = GameDatabase.getDatabase(application)
+    private val workManager = WorkManager.getInstance(application)
+
+    // Stato di ricerca e filtri
+    val searchQuery = MutableStateFlow("")
+    val onlyFavorites = MutableStateFlow(false)
+
+    // Flow dei giochi dal DB filtrati a runtime
+    val gamesFlow: StateFlow<List<GameEntity>> = combine(
+        database.gameDao().getAllGames(),
+        searchQuery,
+        onlyFavorites
+    ) { allGames, query, favoritesOnly ->
+        var filtered = allGames
+        if (favoritesOnly) {
+            filtered = filtered.filter { it.isFavorite }
+        }
+        if (query.isNotEmpty()) {
+            filtered = filtered.filter { it.title.contains(query, ignoreCase = true) }
+        }
+        filtered
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    // Giochi giocati di recente
+    val recentGamesFlow = database.gameDao().getRecentlyPlayedGames()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    // Stato scansione WorkManager
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    init {
+        // Init logic if any needed
+    }
+
+    fun startRomScan() {
+        val context = getApplication<Application>()
+        val uri = SafPermissionManager.getPersistedUri(context) ?: return
+        
+        _isScanning.value = true
+
+        val scanRequest = OneTimeWorkRequestBuilder<RomScanWorker>()
+            .setInputData(workDataOf("folder_uri" to uri.toString()))
+            .build()
+
+        workManager.enqueue(scanRequest)
+
+        // Ascolta lo stato del worker
+        viewModelScope.launch {
+            workManager.getWorkInfoByIdFlow(scanRequest.id).collect { workInfo ->
+                if (workInfo != null) {
+                    when (workInfo.state) {
+                        WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                            _isScanning.value = false
+                        }
+                        else -> {
+                            _isScanning.value = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleFavorite(gameId: Long, isFavorite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.gameDao().updateFavorite(gameId, isFavorite)
+        }
+    }
+
+    fun updateLastPlayed(gameId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            database.gameDao().updateLastPlayed(gameId, System.currentTimeMillis())
+        }
+    }
+
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/ingame/EmulatorActivity.kt ===================
+
+package com.retropsx.ui.ingame
+
+import android.content.pm.ActivityInfo
+import android.os.Bundle
+import android.util.Log
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import com.retropsx.ActiveGameHolder
+import com.retropsx.emulation.CoreLoader
+import com.retropsx.emulation.SaveStateManager
+import com.retropsx.data.bios.BiosManager
+import com.swordfish.libretrodroid.GLRetroView
+import com.swordfish.libretrodroid.GLRetroViewData
+import com.swordfish.libretrodroid.Variable
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.InputDevice
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import android.os.FileObserver
+import com.retropsx.monetization.AdMobHelper
+
+class EmulatorActivity : ComponentActivity() {
+
+    private var retroView: GLRetroView? = null
+    private var customLifecycleRegistry: LifecycleRegistry? = null
+    private var isGameLoaded = false
+
+    // Save state directory observers to trigger interstitial ads upon game saving
+    private var globalSaveObserver: FileObserver? = null
+    private var gameSaveObserver: FileObserver? = null
+    private var lastAdShowTime = 0L
+    private val AD_COOLDOWN_MS = 60000L // 1 minute cooldown between save interstitial ads
+
+    // Analog state tracking to filter minimal variations (solo stick, NON il D-pad)
+    private var lastLeftX = 0f
+    private var lastLeftY = 0f
+    private var lastRightX = 0f
+    private var lastRightY = 0f
+
+    // Tracciamento dello stato del D-pad Hat Switch
+    private var lastHatX = 0f
+    private var lastHatY = 0f
+
+    private fun isEngineReady(): Boolean {
+        return retroView != null && isGameLoaded && (customLifecycleRegistry?.currentState == Lifecycle.State.RESUMED)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val game = ActiveGameHolder.activeGame
+        if (game == null) {
+            finish()
+            return
+        }
+
+        // Show interstitial ad on game start
+        AdMobHelper.showInterstitial(this) {
+            Log.d("EmulatorActivity", "Game start ad closed or skipped.")
+        }
+
+        // Setup file observers to capture game saves
+        setupSaveObservers(game.title)
+
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+
+        // Attiva la modalità immersiva a schermo intero senza barre di stato e navigazione
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+
+        val frameLayout = FrameLayout(this)
+        frameLayout.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        frameLayout.setBackgroundColor(0xFF000000.toInt())
+
+        try {
+            val corePath = CoreLoader.getCorePath(this)
+            val discUris = game.uriString.split(";")
+            val preparedGame = CoreLoader.prepareGameLoad(this, game.title, discUris)
+
+            // Directory secondo lo standard Libretro
+            val systemDir = File(filesDir, "system")
+            if (!systemDir.exists()) systemDir.mkdirs()
+            val biosDir = File(filesDir, "bios/psx")
+            if (!biosDir.exists()) biosDir.mkdirs()
+            val savesDir = File(filesDir, "saves")
+            if (!savesDir.exists()) savesDir.mkdirs()
+
+            val hasBios = BiosManager.isOfficialBiosImported(this)
+            val coreVariables = mutableListOf<Variable>()
+            if (!hasBios) {
+                coreVariables.add(Variable("pcsx_rearmed_bios", "HLE"))
+                coreVariables.add(Variable("pcsx_rearmed_region", "Auto"))
+                coreVariables.add(Variable("pcsx_rearmed_duping_fix", "enabled"))
+            }
+
+            val viewData = GLRetroViewData(this).apply {
+                coreFilePath = corePath
+                gameFilePath = preparedGame.gamePath
+                gameVirtualFiles = preparedGame.virtualFiles
+                systemDirectory = systemDir.absolutePath   // importante per il core
+                savesDirectory = savesDir.absolutePath
+                variables = coreVariables.toTypedArray()
+            }
+
+            val view = GLRetroView(this, viewData).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            retroView = view
+
+            // Create a custom LifecycleRegistry to manually manage the GLRetroView lifecycle,
+            // avoiding the race condition where resume() is called before initializeCore() finishes on the GL thread.
+            val customLifecycle = LifecycleRegistry(this)
+            customLifecycle.addObserver(view)
+            customLifecycleRegistry = customLifecycle
+
+            // Start the view lifecycle in CREATED then STARTED state so EGL onSurfaceCreated and initializeCore run.
+            customLifecycle.currentState = Lifecycle.State.CREATED
+            customLifecycle.currentState = Lifecycle.State.STARTED
+
+            // Wait for the native Core to be loaded (SurfaceCreated event) before moving to RESUMED.
+            lifecycleScope.launch {
+                view.getGLRetroEvents().collect { event ->
+                    if (event is GLRetroView.GLRetroEvents.SurfaceCreated) {
+                        Log.d("EmulatorActivity", "GLRetroEvents: SurfaceCreated. Game core fully loaded.")
+                        isGameLoaded = true
+                        // Only resume if the Activity itself is currently resumed!
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            customLifecycleRegistry?.currentState = Lifecycle.State.RESUMED
+                        }
+                    }
+                }
+            }
+
+            frameLayout.addView(view)
+
+        } catch (e: Exception) {
+            Log.e("EmulatorActivity", "Errore durante l'inizializzazione", e)
+            finish()
+            return
+        }
+
+        // Aggiungi il ComposeView overlay per i controlli touch ed i menu di gioco
+        val composeView = ComposeView(this).apply {
+            setContent {
+                com.retropsx.ui.theme.RetroPSXTheme {
+                    InGameControlsOverlay(
+                        game = game,
+                        retroView = retroView,
+                        isEngineReady = { isEngineReady() },
+                        onBackToHome = {
+                            finish()
+                        }
+                    )
+                }
+            }
+        }
+        frameLayout.addView(composeView)
+
+        setContentView(frameLayout)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Only transition custom lifecycle to RESUMED if the game has finished loading!
+        if (isGameLoaded) {
+            customLifecycleRegistry?.currentState = Lifecycle.State.RESUMED
+        }
+    }
+
+    override fun onPause() {
+        val game = ActiveGameHolder.activeGame
+        val view = retroView
+        if (game != null && view != null && isEngineReady()) {
+            try {
+                val state = view.serializeState()
+                if (state != null && state.isNotEmpty()) {
+                    val stateFile = SaveStateManager.getStateFile(this, game.title, 5)
+                    stateFile.writeBytes(state)
+                    Log.d("EmulatorActivity", "Autosave quicksave state generated successfully.")
+                }
+            } catch (e: Exception) {
+                Log.e("EmulatorActivity", "Errore durante l'autosave quicksave", e)
+            }
+        }
+        super.onPause()
+        customLifecycleRegistry?.currentState = Lifecycle.State.STARTED
+    }
+
+    override fun onStop() {
+        super.onStop()
+        customLifecycleRegistry?.currentState = Lifecycle.State.CREATED
+    }
+
+    override fun onDestroy() {
+        globalSaveObserver?.stopWatching()
+        gameSaveObserver?.stopWatching()
+        customLifecycleRegistry?.currentState = Lifecycle.State.DESTROYED
+        CoreLoader.clearResources()
+        super.onDestroy()
+    }
+
+    private fun setupSaveObservers(gameTitle: String) {
+        val globalSavesDir = File(filesDir, "saves")
+        if (!globalSavesDir.exists()) globalSavesDir.mkdirs()
+
+        val gameSavesDir = SaveStateManager.getSaveDirectory(this, gameTitle)
+        val eventMask = FileObserver.CLOSE_WRITE
+
+        globalSaveObserver = object : FileObserver(globalSavesDir.absolutePath, eventMask) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path != null) {
+                    Log.d("EmulatorActivity", "Global save event detected: $path")
+                    triggerSaveAd()
+                }
+            }
+        }
+
+        gameSaveObserver = object : FileObserver(gameSavesDir.absolutePath, eventMask) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path != null) {
+                    Log.d("EmulatorActivity", "Game-specific save event detected: $path")
+                    triggerSaveAd()
+                }
+            }
+        }
+
+        globalSaveObserver?.startWatching()
+        gameSaveObserver?.startWatching()
+        Log.d("EmulatorActivity", "Save file observers started successfully.")
+    }
+
+    private fun triggerSaveAd() {
+        val currentTime = System.currentTimeMillis()
+        if (currentTime - lastAdShowTime > AD_COOLDOWN_MS) {
+            lastAdShowTime = currentTime
+            runOnUiThread {
+                Log.d("EmulatorActivity", "Triggering interstitial ad due to save state.")
+                AdMobHelper.showInterstitial(this) {
+                    Log.d("EmulatorActivity", "Ad dismissed after save.")
+                }
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val view = retroView ?: return super.dispatchKeyEvent(event)
+        
+        // Riconosce solo tasti gamepad ufficialmente supportati dalla libreria nativa
+        val isGamepadKey = isGamepadKey(event.keyCode)
+
+        if (isGamepadKey) {
+            if (isEngineReady()) {
+                try {
+                    if (view.isAttachedToWindow) {
+                        // Passa l'evento al core indicando player 0
+                        view.sendKeyEvent(event.action, event.keyCode, 0)
+                        return true
+                    }
+                } catch (t: Throwable) {
+                    Log.w("EmulatorActivity", "Gamepad key event dropped: ${t.message}")
+                }
+            } else {
+                // Consuma il tasto per evitare navigazione Android indesiderata durante il caricamento
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val view = retroView ?: return super.onGenericMotionEvent(event)
+        
+        val sources = event.device?.sources ?: event.source
+        val isJoystick = (sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        
+        if (isJoystick && event.action == MotionEvent.ACTION_MOVE) {
+            if (isEngineReady()) {
+                try {
+                    // Analogico Sinistro: soglia di variazione per eliminare JNI flooding da drift
+                    val leftX = event.getAxisValue(MotionEvent.AXIS_X)
+                    val leftY = event.getAxisValue(MotionEvent.AXIS_Y)
+                    if (Math.abs(leftX - lastLeftX) > 0.01f || Math.abs(leftY - lastLeftY) > 0.01f ||
+                        (leftX == 0f && lastLeftX != 0f) || (leftY == 0f && lastLeftY != 0f)) {
+                        lastLeftX = leftX
+                        lastLeftY = leftY
+                        view.sendMotionEvent(0, leftX, leftY, GLRetroView.MOTION_SOURCE_ANALOG_LEFT)
+                    }
+
+                    // Analogico Destro: soglia di variazione
+                    val rightX = event.getAxisValue(MotionEvent.AXIS_Z)
+                    val rightY = event.getAxisValue(MotionEvent.AXIS_RZ)
+                    if (Math.abs(rightX - lastRightX) > 0.01f || Math.abs(rightY - lastRightY) > 0.01f ||
+                        (rightX == 0f && lastRightX != 0f) || (rightY == 0f && lastRightY != 0f)) {
+                        lastRightX = rightX
+                        lastRightY = rightY
+                        view.sendMotionEvent(0, rightX, rightY, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT)
+                    }
+
+                    // D-pad Hat switch: tracciamento preciso dello stato di transizione per evitare key sticking
+                    val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+                    val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+
+                    // Gestione asse Y (DPAD_UP / DPAD_DOWN)
+                    val isCurrentUp = hatY < -0.5f
+                    val isLastUp = lastHatY < -0.5f
+                    if (isCurrentUp != isLastUp) {
+                        val action = if (isCurrentUp) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                        view.sendKeyEvent(action, KeyEvent.KEYCODE_DPAD_UP, 0)
+                    }
+
+                    val isCurrentDown = hatY > 0.5f
+                    val isLastDown = lastHatY > 0.5f
+                    if (isCurrentDown != isLastDown) {
+                        val action = if (isCurrentDown) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                        view.sendKeyEvent(action, KeyEvent.KEYCODE_DPAD_DOWN, 0)
+                    }
+
+                    // Gestione asse X (DPAD_LEFT / DPAD_RIGHT)
+                    val isCurrentLeft = hatX < -0.5f
+                    val isLastLeft = lastHatX < -0.5f
+                    if (isCurrentLeft != isLastLeft) {
+                        val action = if (isCurrentLeft) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                        view.sendKeyEvent(action, KeyEvent.KEYCODE_DPAD_LEFT, 0)
+                    }
+
+                    val isCurrentRight = hatX > 0.5f
+                    val isLastRight = lastHatX > 0.5f
+                    if (isCurrentRight != isLastRight) {
+                        val action = if (isCurrentRight) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                        view.sendKeyEvent(action, KeyEvent.KEYCODE_DPAD_RIGHT, 0)
+                    }
+
+                    lastHatX = hatX
+                    lastHatY = hatY
+                    
+                    return true
+                } catch (t: Throwable) {
+                    Log.w("EmulatorActivity", "Joystick motion event dropped: ${t.message}")
+                }
+            } else {
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    private fun isGamepadKey(keyCode: Int): Boolean {
+        return keyCode == KeyEvent.KEYCODE_DPAD_UP ||          // 19
+               keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||        // 20
+               keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||        // 21
+               keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||       // 22
+               keyCode == KeyEvent.KEYCODE_BUTTON_A ||          // 96
+               keyCode == KeyEvent.KEYCODE_BUTTON_B ||          // 97
+               keyCode == KeyEvent.KEYCODE_BUTTON_X ||          // 99
+               keyCode == KeyEvent.KEYCODE_BUTTON_Y ||          // 100
+               keyCode == KeyEvent.KEYCODE_BUTTON_L1 ||         // 102
+               keyCode == KeyEvent.KEYCODE_BUTTON_R1 ||         // 103
+               keyCode == KeyEvent.KEYCODE_BUTTON_L2 ||         // 104
+               keyCode == KeyEvent.KEYCODE_BUTTON_R2 ||         // 105
+               keyCode == KeyEvent.KEYCODE_BUTTON_C ||          // 106
+               keyCode == KeyEvent.KEYCODE_BUTTON_Z ||          // 107
+               keyCode == KeyEvent.KEYCODE_BUTTON_START ||      // 108
+               keyCode == KeyEvent.KEYCODE_BUTTON_SELECT ||     // 109
+               keyCode == KeyEvent.KEYCODE_BUTTON_THUMBL ||     // 115
+               keyCode == KeyEvent.KEYCODE_BUTTON_THUMBR ||     // 116
+               (keyCode >= 268 && keyCode <= 271)               // BUTTON_1 to BUTTON_4
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/ingame/InGameScreen.kt ===================
+
+package com.retropsx.ui.ingame
+
+import android.graphics.Bitmap
+import android.util.Log
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retropsx.data.db.GameEntity
+import com.retropsx.emulation.SaveStateManager
+import com.retropsx.ui.theme.*
+import com.swordfish.libretrodroid.GLRetroView
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InGameControlsOverlay(
+    game: GameEntity,
+    retroView: GLRetroView?,
+    isEngineReady: () -> Boolean,
+    onBackToHome: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    
+    // Gestione Bottom Sheet Menu
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showMenu by remember { mutableStateOf(false) }
+    var selectedSaveSlot by remember { mutableStateOf(0) }
+    var screenshotBitmaps by remember { mutableStateOf(mapOf<Int, Bitmap>()) }
+    var refreshTrigger by remember { mutableStateOf(0) }
+
+    // Dialog di conferma uscita
+    var showExitConfirmation by remember { mutableStateOf(false) }
+
+    // Mette in pausa il gioco quando il menu o il popup di conferma è aperto
+    LaunchedEffect(showMenu, showExitConfirmation) {
+        if (showMenu || showExitConfirmation) {
+            if (isEngineReady()) {
+                try {
+                    retroView?.onPause()
+                } catch (t: Throwable) {
+                    Log.w("InGameScreen", "Error pausing retroView: ${t.message}")
+                }
+            }
+        } else {
+            if (isEngineReady()) {
+                try {
+                    retroView?.onResume()
+                } catch (t: Throwable) {
+                    Log.w("InGameScreen", "Error resuming retroView: ${t.message}")
+                }
+            }
+        }
+    }
+
+    // Ricarica gli screenshot salvati all'apertura del menu o quando viene aggiornato refreshTrigger (incluso slot 5 per autosave)
+    LaunchedEffect(showMenu, refreshTrigger) {
+        if (showMenu) {
+            val bitmaps = mutableMapOf<Int, Bitmap>()
+            for (slot in 0..5) {
+                val bmp = SaveStateManager.loadScreenshot(context, game.title, slot)
+                if (bmp != null) {
+                    bitmaps[slot] = bmp
+                }
+            }
+            screenshotBitmaps = bitmaps
+        }
+    }
+
+    // Caricamento automatico del quicksave all'avvio se richiesto con polling dinamico per attendere l'engine
+    LaunchedEffect(retroView) {
+        if (retroView != null && com.retropsx.ActiveGameHolder.shouldLoadAutosave) {
+            com.retropsx.ActiveGameHolder.shouldLoadAutosave = false
+            var retries = 0
+            while (!isEngineReady() && retries < 30) {
+                kotlinx.coroutines.delay(100)
+                retries++
+            }
+            if (isEngineReady()) {
+                val stateFile = SaveStateManager.getStateFile(context, game.title, 5)
+                if (stateFile.exists()) {
+                    try {
+                        val stateBytes = stateFile.readBytes()
+                        if (stateBytes.isNotEmpty()) {
+                            val success = retroView.unserializeState(stateBytes, true)
+                            if (success) {
+                                Toast.makeText(context, "Quicksave loaded automatically!", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("InGameScreen", "Error auto-loading quicksave", e)
+                    }
+                }
+            } else {
+                Log.w("InGameScreen", "Engine not ready after timeout. Automatic load aborted.")
+            }
+        }
+    }
+
+    // Intercetta il tasto indietro del telefono per aprire il menu di gioco anziché uscire di colpo
+    BackHandler(enabled = true) {
+        showMenu = true
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+    ) {
+        // --- Controlli Touch Virtuali DualShock ---
+        TouchOverlay(
+            modifier = Modifier.fillMaxSize(),
+            listener = object : GameControllerListener {
+                override fun onButtonStateChanged(buttonId: Int, pressed: Boolean) {
+                    val keyCode = getAndroidKeyCode(buttonId)
+                    if (keyCode != -1 && isEngineReady()) {
+                        val action = if (pressed) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+                        try {
+                            retroView?.sendKeyEvent(action, keyCode, 0)
+                        } catch (t: Throwable) {
+                            Log.w("InGameScreen", "Key event dropped: ${t.message}")
+                        }
+                    }
+                }
+
+                override fun onAnalogStateChanged(leftX: Float, leftY: Float, rightX: Float, rightY: Float) {
+                    if (isEngineReady()) {
+                        try {
+                            retroView?.sendMotionEvent(0, leftX, leftY, GLRetroView.MOTION_SOURCE_ANALOG_LEFT)
+                            retroView?.sendMotionEvent(0, rightX, rightY, GLRetroView.MOTION_SOURCE_ANALOG_RIGHT)
+                        } catch (t: Throwable) {
+                            Log.w("InGameScreen", "Motion event dropped: ${t.message}")
+                        }
+                    }
+                }
+            },
+            onExitGameClick = {
+                showExitConfirmation = true
+            },
+            onMenuClick = {
+                showMenu = true
+            }
+        )
+
+        // --- Dialog per la conferma di uscita dal gioco (Inglese) ---
+        if (showExitConfirmation) {
+            AlertDialog(
+                onDismissRequest = { showExitConfirmation = false },
+                title = {
+                    Text(
+                        text = "Exit Game",
+                        fontWeight = FontWeight.Bold,
+                        color = PSWhite
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Are you sure you want to exit the game? An automatic quicksave will be created.",
+                        color = PSGrey
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showExitConfirmation = false
+                            // Esegue quicksave automatico su Slot 5 prima di uscire
+                            saveState(context, game.title, 5, retroView, isEngineReady) {
+                                onBackToHome()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = PSCircleRed)
+                    ) {
+                        Text("Exit", color = PSWhite, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showExitConfirmation = false }
+                    ) {
+                        Text("Cancel", color = PSWhite)
+                    }
+                },
+                containerColor = DarkBackground,
+                shape = RoundedCornerShape(12.dp)
+            )
+        }
+
+        // --- Bottom Sheet Menu (Impostazioni / Salvataggi) ---
+        if (showMenu) {
+            ModalBottomSheet(
+                onDismissRequest = { showMenu = false },
+                sheetState = sheetState,
+                containerColor = DarkBackground,
+                modifier = Modifier.fillMaxHeight(0.85f)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = game.title,
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Text(
+                        text = "Save State Slots (Tap Card to Select Slot)",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+
+                    // Griglia/Lista orizzontale premium e intuitiva per i salvataggi (incluso quicksave)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = 8.dp)
+                    ) {
+                        for (slot in 0..5) {
+                            val isSelected = selectedSaveSlot == slot
+                            val hasState = remember(slot, refreshTrigger) {
+                                SaveStateManager.hasSaveState(context, game.title, slot)
+                            }
+                            val bmp = screenshotBitmaps[slot]
+                            val isAutosave = slot == 5
+                            
+                            Card(
+                                modifier = Modifier
+                                    .width(155.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(
+                                        2.dp,
+                                        if (isSelected) (if (isAutosave) PSCircleRed else PSBlueLight) else Color.Transparent,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { selectedSaveSlot = slot },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) CardBackground.copy(alpha = 0.9f) else CardBackground.copy(alpha = 0.5f)
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    // Anteprima screenshot o Placeholder vuoto
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(80.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.Black.copy(alpha = 0.4f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Slot $slot Preview",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (isAutosave) "QUICKSAVE" else "EMPTY SLOT",
+                                                color = if (isAutosave) PSCircleRed.copy(alpha = 0.8f) else PSGrey,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(6.dp))
+
+                                    Text(
+                                        text = if (isAutosave) "QUICKSAVE (AUTO)" else "Slot $slot",
+                                        color = if (isAutosave) PSCircleRed else PSWhite,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                    Text(
+                                        text = if (hasState) "SAVED" else "READY",
+                                        color = if (hasState) PSTriangleGreen else PSGrey,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+
+                                    // Pulsanti d'azione rapidi per ogni slot
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        // Tasto SAVE
+                                        if (!isAutosave) {
+                                            Button(
+                                                onClick = {
+                                                    selectedSaveSlot = slot
+                                                    saveState(context, game.title, slot, retroView, isEngineReady) {
+                                                        refreshTrigger++
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = if (isAutosave) PSCircleRed else PSBlue),
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(28.dp)
+                                            ) {
+                                                Text("SAVE", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                                            }
+                                        }
+
+                                        // Tasto LOAD
+                                        Button(
+                                            onClick = {
+                                                selectedSaveSlot = slot
+                                                loadState(context, game.title, slot, retroView, isEngineReady) {
+                                                    showMenu = false
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = if (hasState) (if (isAutosave) PSCircleRed.copy(alpha = 0.7f) else PSBlueLight) else PSGrey.copy(alpha = 0.3f)
+                                            ),
+                                            enabled = hasState,
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(28.dp)
+                                        ) {
+                                            Text("LOAD", color = if (hasState) PSWhite else PSGrey, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Sezione Cambio Disco (solo per Multi-Disco)
+                    if (game.isMultiDisc) {
+                        Text(
+                            text = "Multi-Disc Management",
+                            color = PSWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+
+                        val discUris = game.uriString.split(";")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            for (index in discUris.indices) {
+                                Button(
+                                    onClick = {
+                                        try {
+                                            retroView?.changeDisk(index, true)
+                                            Toast.makeText(context, "Swapping to Disc ${index + 1}...", Toast.LENGTH_SHORT).show()
+                                        } catch (e: Exception) {
+                                            Log.e("InGameScreen", "Failed to swap disc", e)
+                                            Toast.makeText(context, "Failed to swap disc: ${e.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        coroutineScope.launch {
+                                            sheetState.hide()
+                                            showMenu = false
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = PSBlueLight.copy(alpha = 0.8f)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Disc ${index + 1}", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+
+                    // Tasti di Navigazione Inferiori (Back to game e Exit)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    sheetState.hide()
+                                    showMenu = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("BACK TO GAME", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    sheetState.hide()
+                                    showMenu = false
+                                    showExitConfirmation = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PSCircleRed),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("EXIT TO HOME", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Funzione helper per salvare lo stato di gioco
+private fun saveState(
+    context: android.content.Context,
+    gameTitle: String,
+    slot: Int,
+    retroView: GLRetroView?,
+    isEngineReady: () -> Boolean,
+    isPaused: Boolean = true,
+    onSuccess: () -> Unit
+) {
+    if (retroView == null || !isEngineReady()) {
+        Toast.makeText(context, "Emulator not ready to save", Toast.LENGTH_SHORT).show()
+        onSuccess()
+        return
+    }
+    try {
+        // Se l'emulatore è in pausa (es. perché il menu è aperto), lo riattiviamo temporaneamente.
+        // PixelCopy richiede che la superficie EGL/GL sia attiva per catturare il frame.
+        if (isPaused) {
+            try {
+                retroView.onResume()
+            } catch (t: Throwable) {
+                Log.w("InGameScreen", "Failed to temporarily resume retroView: ${t.message}")
+            }
+        }
+
+        val state = retroView.serializeState()
+        if (state != null && state.isNotEmpty()) {
+            val stateFile = SaveStateManager.getStateFile(context, gameTitle, slot)
+            stateFile.writeBytes(state)
+            
+            // Notifica immediata di successo
+            Toast.makeText(context, "Saved state in Slot $slot!", Toast.LENGTH_SHORT).show()
+            onSuccess()
+
+            // screenshot asincrono per evitare freeze
+            val bitmap = Bitmap.createBitmap(retroView.width, retroView.height, Bitmap.Config.ARGB_8888)
+            val surfaceView = retroView as? android.view.SurfaceView
+            if (surfaceView != null) {
+                android.view.PixelCopy.request(
+                    surfaceView,
+                    null,
+                    bitmap,
+                    { copyResult ->
+                        if (copyResult == android.view.PixelCopy.SUCCESS) {
+                            SaveStateManager.saveScreenshot(context, gameTitle, slot, bitmap)
+                            onSuccess() // Aggiorna per caricare lo screenshot
+                        } else {
+                            Log.w("InGameScreen", "PixelCopy failed with result: $copyResult")
+                        }
+                        // Ripristina lo stato di pausa se originariamente in pausa
+                        if (isPaused) {
+                            try {
+                                retroView.onPause()
+                            } catch (t: Throwable) {
+                                Log.w("InGameScreen", "Failed to re-pause retroView: ${t.message}")
+                            }
+                        }
+                    },
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                )
+            } else {
+                if (isPaused) {
+                    try { retroView.onPause() } catch (t: Throwable) {}
+                }
+            }
+        } else {
+            Toast.makeText(context, "Error: core state serialization failed", Toast.LENGTH_SHORT).show()
+            if (isPaused) {
+                try { retroView.onPause() } catch (t: Throwable) {}
+            }
+            onSuccess()
+        }
+    } catch (e: Exception) {
+        Log.e("InGameScreen", "Error saving state", e)
+        Toast.makeText(context, "Failed to save state: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        if (isPaused) {
+            try { retroView?.onPause() } catch (t: Throwable) {}
+        }
+        onSuccess()
+    }
+}
+
+// Funzione helper per caricare lo stato di gioco
+private fun loadState(
+    context: android.content.Context,
+    gameTitle: String,
+    slot: Int,
+    retroView: GLRetroView?,
+    isEngineReady: () -> Boolean,
+    onSuccess: () -> Unit
+) {
+    if (retroView == null || !isEngineReady()) {
+        Toast.makeText(context, "Emulator not ready to load", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val stateFile = SaveStateManager.getStateFile(context, gameTitle, slot)
+        if (stateFile.exists()) {
+            val stateBytes = stateFile.readBytes()
+            if (stateBytes.isNotEmpty()) {
+                val success = retroView.unserializeState(stateBytes, true)
+                if (success) {
+                    Toast.makeText(context, "Loaded state from Slot $slot!", Toast.LENGTH_SHORT).show()
+                    onSuccess()
+                } else {
+                    Toast.makeText(context, "Core rejected load data for Slot $slot", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(context, "Load failed: state file $slot is empty", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, "No saved state exists in Slot $slot", Toast.LENGTH_SHORT).show()
+        }
+    } catch (e: Exception) {
+        Log.e("InGameScreen", "Error loading state", e)
+        Toast.makeText(context, "Failed to load state: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun getAndroidKeyCode(buttonId: Int): Int = when (buttonId) {
+    RetroButtons.B -> KeyEvent.KEYCODE_BUTTON_A      // Cross maps to BUTTON_A
+    RetroButtons.A -> KeyEvent.KEYCODE_BUTTON_B      // Circle maps to BUTTON_B
+    RetroButtons.Y -> KeyEvent.KEYCODE_BUTTON_X      // Square maps to BUTTON_X
+    RetroButtons.X -> KeyEvent.KEYCODE_BUTTON_Y      // Triangle maps to BUTTON_Y
+    RetroButtons.SELECT -> KeyEvent.KEYCODE_BUTTON_SELECT
+    RetroButtons.START -> KeyEvent.KEYCODE_BUTTON_START
+    RetroButtons.UP -> KeyEvent.KEYCODE_DPAD_UP
+    RetroButtons.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+    RetroButtons.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+    RetroButtons.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+    RetroButtons.L1 -> KeyEvent.KEYCODE_BUTTON_L1
+    RetroButtons.R1 -> KeyEvent.KEYCODE_BUTTON_R1
+    RetroButtons.L2 -> KeyEvent.KEYCODE_BUTTON_L2
+    RetroButtons.R2 -> KeyEvent.KEYCODE_BUTTON_R2
+    RetroButtons.L3 -> KeyEvent.KEYCODE_BUTTON_THUMBL
+    RetroButtons.R3 -> KeyEvent.KEYCODE_BUTTON_THUMBR
+    else -> -1
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/ingame/TouchOverlay.kt ===================
+
+package com.retropsx.ui.ingame
+
+import android.view.MotionEvent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retropsx.ui.theme.*
+
+// Interfaccia per notificare la pressione dei tasti emulati
+interface GameControllerListener {
+    fun onButtonStateChanged(buttonId: Int, pressed: Boolean)
+    fun onAnalogStateChanged(leftX: Float, leftY: Float, rightX: Float, rightY: Float)
+}
+
+// Costanti dei pulsanti (Standard per Libretro API)
+object RetroButtons {
+    const val B = 0       // Cross
+    const val Y = 1       // Square
+    const val SELECT = 2
+    const val START = 3
+    const val UP = 4
+    const val DOWN = 5
+    const val LEFT = 6
+    const val RIGHT = 7
+    const val A = 8       // Circle
+    const val X = 9       // Triangle
+    const val L1 = 10
+    const val R1 = 11
+    const val L2 = 12
+    const val R2 = 13
+    const val L3 = 14
+    const val R3 = 15
+}
+
+// Struttura dati per tracciare i target di tocco
+data class TouchTarget(
+    val id: Int,
+    val bounds: androidx.compose.ui.geometry.Rect,
+    val onStateChanged: (Boolean) -> Unit
+)
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun TouchOverlay(
+    modifier: Modifier = Modifier,
+    listener: GameControllerListener,
+    onExitGameClick: () -> Unit,
+    onMenuClick: () -> Unit
+) {
+    var parentCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    
+    // Mappa dei pulsanti registrati con le loro posizioni relative al parent Box
+    val targets = remember { mutableStateMapOf<Int, TouchTarget>() }
+    
+    // Stato di pressione corrente di ciascun pulsante per visual feedback
+    val pressedStates = remember { mutableStateMapOf<Int, Boolean>() }
+
+    // Funzione di utilità per creare il modificatore che registra un pulsante
+    fun Modifier.registerTouchTarget(
+        id: Int,
+        onStateChanged: (Boolean) -> Unit
+    ): Modifier = this.onGloballyPositioned { coordinates ->
+        val parentCoords = parentCoordinates
+        if (parentCoords != null && coordinates.isAttached) {
+            val bounds = parentCoords.localBoundingBoxOf(coordinates)
+            targets[id] = TouchTarget(id, bounds, onStateChanged)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+            .onGloballyPositioned { parentCoordinates = it }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val parentCoords = parentCoordinates ?: continue
+                        
+                        // Gestione dei pulsanti
+                        val activeChanges = event.changes.filter { it.pressed }
+                        
+                        // Insieme di tutti i tasti che risultano premuti in questo frame da almeno un dito
+                        val activePressedIds = mutableSetOf<Int>()
+                        
+                        activeChanges.forEach { change ->
+                            val position = change.position
+                            // Controlla se la coordinata di questo tocco cade all'interno di uno dei tasti registrati
+                            targets.forEach { (id, target) ->
+                                if (target.bounds.contains(position)) {
+                                    activePressedIds.add(id)
+                                }
+                            }
+                        }
+                        
+                        // Calcola le differenze per attivare/disattivare i tasti
+                        // 1. Rilascia i tasti che non sono più coperti da nessun dito
+                        pressedStates.keys.toList().forEach { id ->
+                            if (pressedStates[id] == true && !activePressedIds.contains(id)) {
+                                pressedStates[id] = false
+                                targets[id]?.onStateChanged?.invoke(false)
+                            }
+                        }
+                        
+                        // 2. Premi i tasti che sono ora coperti da un dito
+                        activePressedIds.forEach { id ->
+                            if (pressedStates[id] != true) {
+                                pressedStates[id] = true
+                                targets[id]?.onStateChanged?.invoke(true)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        // --- Spalla Superiore: Dorsali L1/L2 e R1/R2 (spostati un po' più in basso) ---
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(start = 24.dp, end = 24.dp, top = 16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                // Tasto Exit Game sopra L2
+                Box(
+                    modifier = Modifier
+                        .size(70.dp, 30.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(PSCircleRed.copy(alpha = 0.5f))
+                        .border(1.dp, PSWhite.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                        .clickable { onExitGameClick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "EXIT",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                ControllerButton(
+                    text = "L2",
+                    isPressed = pressedStates[RetroButtons.L2] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.L2) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.L2, pressed)
+                    }
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                ControllerButton(
+                    text = "L1",
+                    isPressed = pressedStates[RetroButtons.L1] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.L1) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.L1, pressed)
+                    }
+                )
+            }
+
+            // Area centrale vuota ora che l'analogico è a destra e il menu in alto centro (gestito esternamente)
+            Spacer(modifier = Modifier.weight(1f))
+
+            Column(horizontalAlignment = Alignment.End) {
+                // Tasto SAVE sopra R2
+                Box(
+                    modifier = Modifier
+                        .size(70.dp, 30.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .border(1.dp, PSWhite.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                        .clickable { onMenuClick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "SAVE",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                ControllerButton(
+                    text = "R2",
+                    isPressed = pressedStates[RetroButtons.R2] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.R2) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.R2, pressed)
+                    }
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                ControllerButton(
+                    text = "R1",
+                    isPressed = pressedStates[RetroButtons.R1] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.R1) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.R1, pressed)
+                    }
+                )
+            }
+        }
+
+        // --- Parte Inferiore Sinistra: D-PAD (spostato più in alto) ---
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 24.dp, bottom = 70.dp)
+                .size(150.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            VirtualDpad(
+                pressedStates = pressedStates,
+                registerButtonModifier = { id ->
+                    Modifier.registerTouchTarget(id) { pressed ->
+                        listener.onButtonStateChanged(id, pressed)
+                    }
+                }
+            )
+        }
+
+        // --- SELECT sotto il D-PAD ---
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 64.dp, bottom = 24.dp)
+        ) {
+            ControllerSystemButton(
+                text = "SELECT",
+                isPressed = pressedStates[RetroButtons.SELECT] == true,
+                modifier = Modifier.registerTouchTarget(RetroButtons.SELECT) { pressed ->
+                    listener.onButtonStateChanged(RetroButtons.SELECT, pressed)
+                }
+            )
+        }
+
+        // --- START sotto i tasti di destra ---
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 64.dp, bottom = 24.dp)
+        ) {
+            ControllerSystemButton(
+                text = "START",
+                isPressed = pressedStates[RetroButtons.START] == true,
+                modifier = Modifier.registerTouchTarget(RetroButtons.START) { pressed ->
+                    listener.onButtonStateChanged(RetroButtons.START, pressed)
+                }
+            )
+        }
+
+        // --- Parte Inferiore Destra: Action Cluster (Pulsanti geometrici, spostati più in alto) ---
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 24.dp, bottom = 70.dp)
+                .size(150.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // Triangolo (Su)
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                ControllerActionButton(
+                    text = "▲",
+                    color = PSTriangleGreen,
+                    isPressed = pressedStates[RetroButtons.X] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.X) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.X, pressed)
+                    }
+                )
+            }
+            // Cerchio (Destra)
+            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                ControllerActionButton(
+                    text = "●",
+                    color = PSCircleRed,
+                    isPressed = pressedStates[RetroButtons.A] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.A) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.A, pressed)
+                    }
+                )
+            }
+            // Croce (Giù)
+            Box(modifier = Modifier.align(Alignment.BottomCenter)) {
+                ControllerActionButton(
+                    text = "✖",
+                    color = PSCrossBlue,
+                    isPressed = pressedStates[RetroButtons.B] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.B) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.B, pressed)
+                    }
+                )
+            }
+            // Quadrato (Sinistra)
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
+                ControllerActionButton(
+                    text = "■",
+                    color = PSSquarePink,
+                    isPressed = pressedStates[RetroButtons.Y] == true,
+                    modifier = Modifier.registerTouchTarget(RetroButtons.Y) { pressed ->
+                        listener.onButtonStateChanged(RetroButtons.Y, pressed)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ControllerButton(
+    text: String,
+    isPressed: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(80.dp, 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isPressed) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.4f))
+            .border(
+                width = 1.dp,
+                color = if (isPressed) PSWhite.copy(alpha = 0.5f) else PSWhite.copy(alpha = 0.2f),
+                shape = RoundedCornerShape(8.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = PSWhite,
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.sp
+        )
+    }
+}
+
+@Composable
+fun ControllerSystemButton(
+    text: String,
+    isPressed: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(70.dp, 28.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (isPressed) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.5f))
+            .border(
+                width = 1.dp,
+                color = if (isPressed) PSWhite.copy(alpha = 0.6f) else PSWhite.copy(alpha = 0.3f),
+                shape = RoundedCornerShape(14.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = if (isPressed) PSWhite else PSGrey,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp
+        )
+    }
+}
+
+@Composable
+fun ControllerActionButton(
+    text: String,
+    color: Color,
+    isPressed: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(if (isPressed) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.4f))
+            .border(
+                width = 2.dp,
+                color = if (isPressed) color.copy(alpha = 0.7f) else color.copy(alpha = 0.4f),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp
+        )
+    }
+}
+
+@Composable
+fun VirtualDpad(
+    pressedStates: Map<Int, Boolean>,
+    registerButtonModifier: (Int) -> Modifier,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent),
+        contentAlignment = Alignment.Center
+    ) {
+        // Su
+        Box(
+            modifier = registerButtonModifier(RetroButtons.UP)
+                .align(Alignment.TopCenter)
+                .size(46.dp, 48.dp)
+                .background(
+                    if (pressedStates[RetroButtons.UP] == true) Color.White.copy(alpha = 0.2f) 
+                    else Color.Transparent,
+                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "▲",
+                color = if (pressedStates[RetroButtons.UP] == true) PSWhite else PSWhite.copy(alpha = 0.6f),
+                fontSize = 16.sp
+            )
+        }
+
+        // Destra
+        Box(
+            modifier = registerButtonModifier(RetroButtons.RIGHT)
+                .align(Alignment.CenterEnd)
+                .size(48.dp, 46.dp)
+                .background(
+                    if (pressedStates[RetroButtons.RIGHT] == true) Color.White.copy(alpha = 0.2f) 
+                    else Color.Transparent,
+                    shape = RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "▶",
+                color = if (pressedStates[RetroButtons.RIGHT] == true) PSWhite else PSWhite.copy(alpha = 0.6f),
+                fontSize = 16.sp
+            )
+        }
+
+        // Giù
+        Box(
+            modifier = registerButtonModifier(RetroButtons.DOWN)
+                .align(Alignment.BottomCenter)
+                .size(46.dp, 48.dp)
+                .background(
+                    if (pressedStates[RetroButtons.DOWN] == true) Color.White.copy(alpha = 0.2f) 
+                    else Color.Transparent,
+                    shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "▼",
+                color = if (pressedStates[RetroButtons.DOWN] == true) PSWhite else PSWhite.copy(alpha = 0.6f),
+                fontSize = 16.sp
+            )
+        }
+
+        // Sinistra
+        Box(
+            modifier = registerButtonModifier(RetroButtons.LEFT)
+                .align(Alignment.CenterStart)
+                .size(48.dp, 46.dp)
+                .background(
+                    if (pressedStates[RetroButtons.LEFT] == true) Color.White.copy(alpha = 0.2f) 
+                    else Color.Transparent,
+                    shape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "◀",
+                color = if (pressedStates[RetroButtons.LEFT] == true) PSWhite else PSWhite.copy(alpha = 0.6f),
+                fontSize = 16.sp
+            )
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/onboarding/OnboardingScreen.kt ===================
+
+package com.retropsx.ui.onboarding
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retropsx.ui.theme.DarkBackground
+import com.retropsx.ui.theme.PSBlue
+import com.retropsx.ui.theme.PSBlueLight
+import com.retropsx.ui.theme.PSWhite
+
+@Composable
+fun OnboardingScreen(
+    onFolderSelected: (android.net.Uri) -> Unit
+) {
+    val folderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            onFolderSelected(uri)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(DarkBackground, Color(0xFF0F0F23))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // Logo Retro PSX con effetto Glassmorphism
+            Box(
+                modifier = Modifier
+                    .size(110.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(PSBlueLight.copy(alpha = 0.4f), Color.Transparent)
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                // Sotto-logo stilizzato (Rappresenta disco o pulsanti)
+                Text(
+                    text = "PSX",
+                    color = PSWhite,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 32.sp,
+                    letterSpacing = 2.sp
+                )
+            }
+
+            Spacer(modifier = Modifier.height(36.dp))
+
+            Text(
+                text = "RetroPSX",
+                color = PSWhite,
+                fontWeight = FontWeight.Bold,
+                fontSize = 28.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Text(
+                text = "Your premium low-latency PlayStation 1 emulator.",
+                color = Color(0xFFA0A0C0),
+                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E3F).copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp)
+                ) {
+                    Text(
+                        text = "Instructions:",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "1. Prepare a folder with your games (.bin/.cue, .iso, .chd, .pbp).\n2. Tap the button below.\n3. Select the folder and grant access permission.\n4. Start playing instantly!",
+                        color = Color(0xFFCECEDF),
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(48.dp))
+
+            Button(
+                onClick = { folderLauncher.launch(null) },
+                colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+            ) {
+                Text(
+                    text = "SELECT ROM FOLDER",
+                    color = PSWhite,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    letterSpacing = 1.sp
+                )
+            }
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/settings/SettingsScreen.kt ===================
+
+package com.retropsx.ui.settings
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.retropsx.data.bios.BiosManager
+import com.retropsx.ui.theme.*
+
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.retropsx.monetization.PremiumState
+import com.retropsx.monetization.BillingManager
+import android.widget.Toast
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    billingManager: BillingManager,
+    onBack: () -> Unit,
+    onNavigateToCredits: () -> Unit
+) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val isPremium by PremiumState.isPremium.collectAsState()
+    val debugBypass by PremiumState.debugBypass.collectAsState()
+    var isBiosImported by remember { mutableStateOf(BiosManager.isOfficialBiosImported(context)) }
+    var isPgxpEnabled by remember { mutableStateOf(false) }
+    var volume by remember { mutableStateOf(100f) }
+
+    val biosPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val success = BiosManager.importBios(context, uri)
+            isBiosImported = success
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("RetroPSX Settings", color = PSWhite, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = PSWhite)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DarkBackground)
+            )
+        },
+        containerColor = DarkBackground
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(20.dp)
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            val isDebug = remember { (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 }
+            if (PremiumState.IS_IAP_ENABLED || isDebug) {
+                // --- Premium Status Card ---
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CardBackground),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isPremium) PSTriangleGreen.copy(alpha = 0.5f) else Color.Transparent,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Premium Ad-Free Upgrade 👑",
+                                color = PSWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (isPremium) "Status: Active (No Ads) ✅" else "Status: Standard (With Ads) ❌",
+                                color = if (isPremium) PSTriangleGreen else PSGrey,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        
+                        if (!isPremium) {
+                            Button(
+                                onClick = {
+                                    val activity = context as? android.app.Activity
+                                    if (activity != null) {
+                                        billingManager.launchBillingFlow(activity)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("GO PREMIUM", color = PSWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (!isPremium) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Restore Purchase",
+                            color = PSBlueLight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                try {
+                                    billingManager.restorePurchases()
+                                    Toast.makeText(context, "Restoring purchases...", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Restore failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+
+                    // Developer Bypass Switch (Visible only in Debug builds for instant testing)
+                    if (isDebug) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Divider(color = CardBackground.copy(alpha = 0.5f))
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Debug Mode: Bypass Ads ⚙️",
+                                    color = PSWhite,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Simulates a purchased premium status locally.",
+                                    color = PSGrey,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            Switch(
+                                checked = debugBypass,
+                                onCheckedChange = { enabled ->
+                                    PremiumState.setDebugBypass(context, enabled)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PSBlueLight,
+                                    checkedTrackColor = PSBlue
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            }
+
+            // --- Sezione BIOS ---
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Text(
+                        text = "PS1 BIOS Management",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "By default, the core's built-in HLE BIOS is active, ensuring immediate booting of most games without external configuration.",
+                        color = PSGrey,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBiosImported) "OFFICIAL BIOS: ACTIVE 🇺🇸✅" else "HLE BIOS: ACTIVE (Built-in) ⚙️",
+                            color = if (isBiosImported) PSTriangleGreen else PSWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+
+                        Button(
+                            onClick = { biosPickerLauncher.launch("application/octet-stream") },
+                            colors = ButtonDefaults.buttonColors(containerColor = PSBlue),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("IMPORT BIOS", color = PSWhite, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    
+                    if (isBiosImported) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Remove BIOS to revert to standard HLE emulation.",
+                            color = PSCircleRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                BiosManager.deleteBios(context)
+                                isBiosImported = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            // --- Sezione Audio Oboe ---
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Text(
+                        text = "Low Latency Audio (Google Oboe)",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Audio Volume: ${volume.toInt()}%",
+                        color = PSWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Slider(
+                        value = volume,
+                        onValueChange = { volume = it },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = PSBlueLight,
+                            activeTrackColor = PSBlue,
+                            inactiveTrackColor = DarkBackground
+                        )
+                    )
+                }
+            }
+
+            // --- Sezione Video / Effetti Grafici Premium ---
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Video Options & Geometric Correction",
+                        color = PSWhite,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+
+                    // PGXP
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PGXP Geometric Correction 💎",
+                                color = PSWhite,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Eliminates classic PS1 3D polygon warping.",
+                                color = PSGrey,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = isPgxpEnabled,
+                            onCheckedChange = {
+                                isPgxpEnabled = it
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = PSBlueLight,
+                                checkedTrackColor = PSBlue
+                            )
+                        )
+                    }
+                }
+            }
+
+            // --- Credits & Licenses Card ---
+            Card(
+                colors = CardDefaults.cardColors(containerColor = CardBackground),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onNavigateToCredits() }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Licenses & Credits",
+                            color = PSWhite,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Open source compliance and core developers.",
+                            color = PSGrey,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/theme/Color.kt ===================
+
+package com.retropsx.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val DarkBackground = Color(0xFF1A1A2E)
+val CardBackground = Color(0xFF25254B)
+val PSBlue = Color(0xFF003087)
+val PSBlueLight = Color(0xFF0056FF)
+val PSWhite = Color(0xFFE0E0E0)
+val PSGrey = Color(0xFF8B8B9E)
+
+// Colori dei pulsanti classici PlayStation
+val PSTriangleGreen = Color(0xFF00E676)
+val PSCircleRed = Color(0xFFFF1744)
+val PSCrossBlue = Color(0xFF2979FF)
+val PSSquarePink = Color(0xFFF50057)
+
+// Regioni
+val RegionPAL = Color(0xFFE53935)
+val RegionNTSCU = Color(0xFF1E88E5)
+val RegionNTSCJ = Color(0xFF757575)
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/theme/Theme.kt ===================
+
+package com.retropsx.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+
+private val DarkColorScheme = darkColorScheme(
+    primary = PSBlue,
+    onPrimary = PSWhite,
+    secondary = PSBlueLight,
+    onSecondary = PSWhite,
+    background = DarkBackground,
+    onBackground = PSWhite,
+    surface = CardBackground,
+    onSurface = PSWhite,
+    error = PSCircleRed
+)
+
+@Composable
+fun RetroPSXTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    // Essendo RetroPSX a tema scuro di default per un design premium,
+    // forziamo DarkColorScheme.
+    MaterialTheme(
+        colorScheme = DarkColorScheme,
+        typography = Typography,
+        content = content
+    )
+}
+
+
+=================== FILE: app/src/main/kotlin/com/retropsx/ui/theme/Type.kt ===================
+
+package com.retropsx.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+// In assenza del file ttf locale, utilizziamo la FontFamily di default di sistema
+// per garantire la compilazione immediata senza dipendenze internet bloccanti.
+val PressStartFontFamily = FontFamily.Default
+
+val Typography = Typography(
+    titleLarge = TextStyle(
+        fontFamily = PressStartFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 18.sp,
+        lineHeight = 26.sp,
+        letterSpacing = 0.5.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = PressStartFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.25.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.5.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.25.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp
+    )
+)
+
+
+=================== FILE: app/src/main/res/values/strings.xml ===================
+
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RetroPSX</string>
+    <string name="onboarding_title">Welcome to RetroPSX</string>
+    <string name="onboarding_subtitle">Your premium low-latency PlayStation 1 emulator for Android.</string>
+    <string name="onboarding_desc">To get started, select the folder on your device where you store your game ROMs (.bin, .cue, .img, .iso, .pbp, .chd). We will use Storage Access Framework (SAF) to securely and efficiently access your files.</string>
+    <string name="select_folder_btn">Select ROM Folder</string>
+</resources>
+
+
+=================== FILE: app/src/main/res/values/themes.xml ===================
+
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RetroPSX" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1A1A2E</item>
+        <item name="android:statusBarColor">#1A1A2E</item>
+        <item name="android:navigationBarColor">#1A1A2E</item>
+    </style>
+</resources>
+
+
+=================== FILE: app/src/main/res/xml/file_paths.xml ===================
+
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="internal_files" path="." />
+    <cache-path name="cache_files" path="." />
+</paths>
 
